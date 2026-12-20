@@ -1,5 +1,58 @@
 # GLiNER2: Unified Schema-Based Information Extraction and Text Classification
 
+> **Attribution:** Adapted from [`fastino-ai/GLiNER2`](https://github.com/fastino-ai/GLiNER2), licensed under Apache-2.0 (see [LICENSE](LICENSE)).
+
+## Benchmark Results & Local Setup
+
+Measured on 2026-12-20 in one cloud session: 4 vCPU Intel Xeon @ 2.30 GHz, CPU only, Python 3.12.3, `torch 2.16.0+cpu`, `transformers 5.27.1`, model `fastino/gliner2.5-base-v1`. The input was 5 synthetic Indian documents (3 GST invoices and 2 KYC records) in [`scripts/bench_indian_docs.py`](scripts/bench_indian_docs.py), with one `extract_json` call per document. Model weights were already in the local Hugging Face cache, so cold start excludes download time.
+
+**Latency (two separate runs of the script)**
+
+| Metric | Run 1 | Run 2 |
+|---|---|---|
+| Cold: `import torch, gliner2` | 1.32 s | 1.36 s |
+| Cold: `AutoExtractor.from_pretrained` | 2.07 s | 2.17 s |
+| Cold: first `extract_json` | 211.9 ms | 229.9 ms |
+| **Cold total (process start → first result)** | **3.61 s** | **3.77 s** |
+| Warm per-doc, median (5 docs × 5 repeats) | 182.1 ms | 199.9 ms |
+| Warm per-doc, p95 | 208.4 ms | 217.9 ms |
+| Warm per-doc, mean | 165.6 ms | 181.3 ms |
+| Warm median, invoices (inv-01 / 02 / 03) | 206.5 / 182.1 / 187.2 ms | 216.0 / 202.0 / 205.6 ms |
+| Warm median, KYC (kyc-01 / 02) | 126.2 / 124.3 ms | 143.6 / 140.9 ms |
+
+**Extraction accuracy against hand-written gold labels (identical in both runs)**
+
+| Field group | Fields | Strict match | Lenient match |
+|---|---|---|---|
+| Invoice header (vendor name, GSTIN, buyer, invoice no., date, total) | 18 | 12 (66.7%) | 17 (94.4%) |
+| Invoice line items (description, qty, amount) | 21 | 14 (66.7%) | 20 (95.2%) |
+| KYC (name, PAN, Aadhaar, DOB, mobile, address) | 12 | 12 (100%) | 12 (100%) |
+| **All** | **51** | **38 (74.5%)** | **49 (96.1%)** |
+
+*Strict*: the predicted value equals the gold value after lowercasing and removing non-alphanumerics. *Lenient*: one value contains the other. Most strict-only misses are spans that run too long, such as `"Chennai (GSTIN 33AAFCN9087K1ZQ"` or `"Rs 36,000. CGST 9% Rs 8,640"`. One line-item amount on inv-03 was wrong. The 5 documents are a small synthetic smoke test, not a representative evaluation.
+
+**Existing test suite** (`-m "not slow and not compile"`, same session, 1 min 49 s): 1172 passed, 17 skipped, 7 failed. The failures are:
+- 3 numeric-tolerance failures against golden or overfit outputs: `boundary/test_golden_parity` (max absolute diff 5.3e-7), `boundary/test_overfit_head` (loss 0.0220, threshold 0.02), and `span/test_regression` (max absolute diff 0.057).
+- 2 `test_flashdeberta_backend` cases that fail with `FileNotFoundError` on a temporary `encoder_config/config.json`.
+- `test_auto.py::test_hub_options_are_used_for_config_but_not_forwarded`.
+- `test_backwards_compat.py::test_lora_py_line_budget` (`lora.py` has 289 effective lines, budget 280).
+
+`tests/recipes/` and `tests/test_multitask_benchmark.py` were excluded because they import `recipes/` and `benchmarks/multitask/`, which this repo does not include.
+
+**Reproduce**
+
+```bash
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install --index-url https://download.pytorch.org/whl/cpu torch
+uv pip install -e ".[local,test]"
+python -c "from huggingface_hub import snapshot_download; snapshot_download('fastino/gliner2.5-base-v1')"
+HF_HUB_OFFLINE=1 python scripts/bench_indian_docs.py --model fastino/gliner2.5-base-v1 --repeats 5 --json-out bench_indian_docs.json
+python -m pytest tests -q -m "not slow and not compile" --no-cov --ignore=tests/recipes --ignore=tests/test_multitask_benchmark.py
+```
+
+---
+
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyPI version](https://badge.fury.io/py/gliner2.svg)](https://badge.fury.io/py/gliner2)
